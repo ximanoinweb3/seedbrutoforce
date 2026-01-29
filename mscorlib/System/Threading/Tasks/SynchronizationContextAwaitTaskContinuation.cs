@@ -1,0 +1,95 @@
+﻿using System;
+using System.Diagnostics.Tracing;
+using System.Runtime.CompilerServices;
+using System.Security;
+
+namespace System.Threading.Tasks
+{
+	// Token: 0x02000543 RID: 1347
+	internal sealed class SynchronizationContextAwaitTaskContinuation : AwaitTaskContinuation
+	{
+		// Token: 0x0600404C RID: 16460 RVA: 0x000EFC28 File Offset: 0x000EDE28
+		[SecurityCritical]
+		internal SynchronizationContextAwaitTaskContinuation(SynchronizationContext context, Action action, bool flowExecutionContext, ref StackCrawlMark stackMark) : base(action, flowExecutionContext, ref stackMark)
+		{
+			this.m_syncContext = context;
+		}
+
+		// Token: 0x0600404D RID: 16461 RVA: 0x000EFC3C File Offset: 0x000EDE3C
+		[SecuritySafeCritical]
+		internal sealed override void Run(Task task, bool canInlineContinuationTask)
+		{
+			if (canInlineContinuationTask && this.m_syncContext == SynchronizationContext.CurrentNoFlow)
+			{
+				base.RunCallback(AwaitTaskContinuation.GetInvokeActionCallback(), this.m_action, ref Task.t_currentTask);
+				return;
+			}
+			TplEtwProvider log = TplEtwProvider.Log;
+			if (log.IsEnabled())
+			{
+				this.m_continuationId = Task.NewId();
+				log.AwaitTaskContinuationScheduled((task.ExecutingTaskScheduler ?? TaskScheduler.Default).Id, task.Id, this.m_continuationId);
+			}
+			base.RunCallback(SynchronizationContextAwaitTaskContinuation.GetPostActionCallback(), this, ref Task.t_currentTask);
+		}
+
+		// Token: 0x0600404E RID: 16462 RVA: 0x000EFCC0 File Offset: 0x000EDEC0
+		[SecurityCritical]
+		private static void PostAction(object state)
+		{
+			SynchronizationContextAwaitTaskContinuation synchronizationContextAwaitTaskContinuation = (SynchronizationContextAwaitTaskContinuation)state;
+			TplEtwProvider log = TplEtwProvider.Log;
+			if (log.TasksSetActivityIds && synchronizationContextAwaitTaskContinuation.m_continuationId != 0)
+			{
+				synchronizationContextAwaitTaskContinuation.m_syncContext.Post(SynchronizationContextAwaitTaskContinuation.s_postCallback, SynchronizationContextAwaitTaskContinuation.GetActionLogDelegate(synchronizationContextAwaitTaskContinuation.m_continuationId, synchronizationContextAwaitTaskContinuation.m_action));
+				return;
+			}
+			synchronizationContextAwaitTaskContinuation.m_syncContext.Post(SynchronizationContextAwaitTaskContinuation.s_postCallback, synchronizationContextAwaitTaskContinuation.m_action);
+		}
+
+		// Token: 0x0600404F RID: 16463 RVA: 0x000EFD24 File Offset: 0x000EDF24
+		private static Action GetActionLogDelegate(int continuationId, Action action)
+		{
+			return delegate()
+			{
+				Guid activityId = TplEtwProvider.CreateGuidForTaskID(continuationId);
+				Guid currentThreadActivityId;
+				EventSource.SetCurrentThreadActivityId(activityId, out currentThreadActivityId);
+				try
+				{
+					action();
+				}
+				finally
+				{
+					EventSource.SetCurrentThreadActivityId(currentThreadActivityId);
+				}
+			};
+		}
+
+		// Token: 0x06004050 RID: 16464 RVA: 0x000EFD54 File Offset: 0x000EDF54
+		[SecurityCritical]
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static ContextCallback GetPostActionCallback()
+		{
+			ContextCallback contextCallback = SynchronizationContextAwaitTaskContinuation.s_postActionCallback;
+			if (contextCallback == null)
+			{
+				contextCallback = (SynchronizationContextAwaitTaskContinuation.s_postActionCallback = new ContextCallback(SynchronizationContextAwaitTaskContinuation.PostAction));
+			}
+			return contextCallback;
+		}
+
+		// Token: 0x04001A9E RID: 6814
+		private static readonly SendOrPostCallback s_postCallback = delegate(object state)
+		{
+			((Action)state)();
+		};
+
+		// Token: 0x04001A9F RID: 6815
+		[SecurityCritical]
+		private static ContextCallback s_postActionCallback;
+
+		// Token: 0x04001AA0 RID: 6816
+		private readonly SynchronizationContext m_syncContext;
+	}
+}
